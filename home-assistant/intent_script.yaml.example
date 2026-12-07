@@ -11,3 +11,14 @@ PuckThanks:
 VoiceSourceMute:
   speech:
     text: "Use the mute button on this device."
+
+# Optional, only with the live firmware and puck_live.yaml enabled.
+PuckLiveMode:
+  action:
+    - action: select.select_option
+      target:
+        entity_id: "<PUCK_MODE_ENTITY>"
+      data:
+        option: live
+  speech:
+    text: "[done]"

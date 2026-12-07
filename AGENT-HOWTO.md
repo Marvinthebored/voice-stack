@@ -15,10 +15,19 @@ Private-use handoff. This is a reference build with stock wake and voice assets 
 
 - Use the exact board pin map in `firmware/boards/waveshare-s3-audio.yaml`. TDM uses 32-bit words and slots at 48 kHz; slot 0 is the selected mic, slot 1 is the analog playback reference, slot 2 is the other mic. The processed mic is 16 kHz. If slot 1 does not rise during playback, AEC cannot cancel it. Do not substitute the larger AFE blindly: its frame size can exceed the audio stack's DMA descriptor budget.
 - ESPHome package list order is real: lists concatenate in include order; mappings merge. Preserve the includes, intervals and mixer ordering when changing the profile. Relative paths resolve from the device file. Use [stock wake models](https://github.com/esphome/micro-wake-word-models) or create your own with [microWakeWord training](https://github.com/kahrendt/microWakeWord). No private manifests or model weights ship.
-- `wyoming-mlx-whisper` ignores HA's language field in this integration version; use its startup language option. The optional Japanese transcription branch changes the decode path; test it separately and choose a Japanese-capable TTS. Speculative STT starts after 250 ms of quiet and discards stale speculation if speech resumes. The peak RMS gate returns an empty transcript for noise; measure your own noise and speech after setting gain rather than copying the threshold as gospel.
+- `wyoming-mlx-whisper` ignores HA's language field in this integration version; use its startup language option. Speculative STT starts after 250 ms of quiet and discards stale speculation if speech resumes. The peak RMS gate returns an empty transcript for noise; measure your own noise and speech after setting gain rather than copying the threshold as gospel.
 - HA waits for 60 characters before streaming on the captured version. Set it to zero only with a downstream sentence splitter. The bridge flushes complete punctuation-terminated sentences without treating a bare decimal prefix as finished. The ffmpeg `-probesize 32` patch is for piped audio only. Recheck the private function anchor after upgrades.
 - Reply stalls need fixes across layers: bounded Wyoming silence padding across inter-sentence gaps, Phonon generator closure/lock release on client cancellation, a 100 ms initial media buffer, and a reader no-data fuse. Firmware detects replies with no audible playback using slot 1 and stops stale turns. Follow-up starts after playback, not the early HA run-end event. Keep only one follow-up owner.
 - Snapshot validation covered ESPHome schema and source syntax; not a full compile, hardware replay, or a live HA/server install.
+
+## Voice switching
+
+Select the Wyoming House voice and merge [the HA package](home-assistant/packages/voice_switch.yaml).
+The local PuckVoice intent pushes the change before speaking the confirmation. The dropdown pushes on changes and HA startup; the fast agent can set input_select.puck_voice for unmatched phrasing. Keep the HA choices and server allowlist aligned. The firmware only interprets reply markers; it needs no regeneration.
+
+## Live mode
+
+Use [the live device example](firmware/devices/puck-example-live.yaml) and [relay notes](openclaw/LIVE-MODE.md). The bridge handles **one Puck only**. House Assist stays connected; live audio uses a separate, unencrypted LAN path.
 
 ## Personal choices
 
@@ -30,10 +39,10 @@ Private-use handoff. This is a reference build with stock wake and voice assets 
 | Local MLX Whisper on Apple Silicon; speculative STT and warm probe | Stock Wyoming Whisper or HA Cloud STT |
 | Custom wake word | ESPHome stock wake models |
 | Japanese mode | One supported pipeline language and matching STT/TTS |
-| Grok live bridge | Normal Assist turns; live bridge not shipped |
+| Grok live bridge | Normal Assist turns; omit the opt-in live package and bridge |
 | External speaker | Onboard audio path |
 | Wake dashcam | Off; no wake recording |
-| Typing filler | No filler |
-| Chimes | LED feedback or stock Assist sounds |
+| Typing filler (off by default; enable the ESPHome Typing switch) | No filler |
+| Chimes (set enable_chimes to false to silence) | LED feedback or stock Assist sounds |
 | Firmware follow-up window and reply markers | HA's stock continuation behavior; replace the custom flow when reverting to HA ownership |
 | Full-duplex AEC and wake barge-in | Stock half-duplex turn-taking with a compatible board profile |

@@ -1,0 +1,7 @@
+language: en
+intents:
+  PuckLiveMode:
+    data:
+      - sentences:
+          - "(go|switch [to]) live [mode]"
+          - "live mode [on]"

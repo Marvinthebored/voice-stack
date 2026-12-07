@@ -1,0 +1,12 @@
+substitutions:
+  live_bridge_ip: "127.0.0.1"  # Replace with bridge LAN IPv4 before flashing
+  name: voice-puck
+  friendly_name: "Voice Puck"
+
+packages:
+  puck: !include ../profiles/puck.yaml
+  live: !include ../features/live-mode.yaml
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password

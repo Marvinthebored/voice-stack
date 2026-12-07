@@ -28,7 +28,16 @@ intents:
         response: puck_yesno
         slots:
           domain: light
+  PuckVoice:
+    data:
+      - sentences:
+          - "(switch|change) [(the|your) voice] to {puck_voice:voice} [voice]"
+          - "(switch|change) (voice|voices) to {puck_voice:voice}"
+          - "(use|try) {puck_voice:voice}['s] voice"
+          - "(let me|can i) (talk|speak) to {puck_voice:voice}"
 lists:
+  puck_voice:
+    values: ["Edwin", "Teddy"]
   puck_onoff:
     values:
       - "on"

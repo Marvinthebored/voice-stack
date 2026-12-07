@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>OC_ROOT</key>
+		<string>&lt;OC_ROOT&gt;</string>
+		<key>PUCK_LIVE_PUCK_IP</key>
+		<string>&lt;PUCK_IP&gt;</string>
+		<key>PUCK_LIVE_SESSION</key>
+		<string>&lt;LIVE_CONSULT_SESSION&gt;</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>org.example.voice.live</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>&lt;NODE_BIN&gt;</string>
+		<string>&lt;OC_ROOT&gt;/node_modules/tsx/dist/cli.mjs</string>
+		<string>--tsconfig</string>
+		<string>&lt;OC_ROOT&gt;/tsconfig.json</string>
+		<string>&lt;SERVER_DIR&gt;/live/bridge.mts</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>&lt;LOG_DIR&gt;/live.log</string>
+	<key>StandardOutPath</key>
+	<string>&lt;LOG_DIR&gt;/live.log</string>
+	<key>WorkingDirectory</key>
+	<string>&lt;SERVER_DIR&gt;</string>
+</dict>
+</plist>

@@ -1,0 +1,66 @@
+# Typing filler while the assistant thinks (predecoded 48 kHz PCM, typing_pcm.h). HA: switch "Typing",
+# numbers "Filler delay" / "Filler gap min" / "Filler gap max". The per-tick driver interval is in flows/ (it
+# differs per board). Needs a mixer speaker with id mixing_speaker.
+
+esphome:
+  includes:
+    - ../common/headers/typing_pcm_assets.h
+    - ../common/headers/typing_pcm.h
+
+speaker:
+  - id: !extend mixing_speaker
+    source_speakers:
+      - id: typing_mixing_input
+        timeout: never
+        buffer_duration: 20ms
+
+script:
+  - id: filler_start
+    mode: restart
+    then:
+      - lambda: |-
+          id(typing_mixing_input).set_audio_stream_info(audio::AudioStreamInfo(16, 1, 48000));
+          puck_typing::source.begin(*id(typing_mixing_input), millis(), (uint32_t) id(filler_delay).state);
+
+switch:
+  - platform: template   # P25 (12 Nov): typing filler on/off, kept across reboots
+    id: typing_enabled
+    name: "Typing"
+    icon: mdi:keyboard
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+number:
+  - platform: template
+    id: filler_delay
+    name: "Filler delay"
+    unit_of_measurement: ms
+    min_value: 0
+    max_value: 4000
+    step: 50
+    initial_value: 2500
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    id: filler_gap_min
+    name: "Filler gap min"
+    unit_of_measurement: ms
+    min_value: 0
+    max_value: 2000
+    step: 50
+    initial_value: 300
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    id: filler_gap_max
+    name: "Filler gap max"
+    unit_of_measurement: ms
+    min_value: 0
+    max_value: 3000
+    step: 50
+    initial_value: 900
+    optimistic: true
+    restore_value: true
+    entity_category: config

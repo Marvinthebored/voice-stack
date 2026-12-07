@@ -1,3 +1,6 @@
+substitutions:
+  enable_chimes: "true"
+
 # =============================================================================
 # Puck v2 - Waveshare ESP32-S3-AUDIO-Board, full-duplex audio via esp_audio_stack
 # ESPHome 2026.8.x, ESP-IDF.
@@ -25,6 +28,7 @@ packages:
   base: !include ../common/base.yaml
   security: !include ../common/security.yaml
   voice: !include ../common/voice-core.yaml
+  typing: !include ../common/typing.yaml
   board: !include ../boards/waveshare-s3-audio.yaml
   ring: !include ../ui/led-ring-6.yaml
   wake_stock: !include ../common/wake-words/stock.yaml

@@ -161,6 +161,13 @@ speaker:
 media_player:
   - platform: speaker
     id: external_media_player
+    files:
+      - id: chime_wake       # 2026-10-29: listening chime: A4 -> D5 mallet (perfect fourth), 120 ms lead-in so the amp is on
+        file: ../common/sounds/chime_wake.flac
+      - id: chime_follow
+        file: ../common/sounds/chime_follow.flac
+      - id: chime_bye        # 2026-10-29: soft sign-off, A4 -> G4 (0.09 s apart, quicker than sign-on), when a conversation ends
+        file: ../common/sounds/chime_bye.flac
     name: None
     volume_increment: 0.01
     volume_min: ${volume_min}

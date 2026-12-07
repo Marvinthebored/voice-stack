@@ -13,7 +13,6 @@ Run: python -m stt_speculative <same args as wyoming_mlx_whisper>
 
 import asyncio
 import logging
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -65,12 +64,7 @@ class SpeculativeHandler(WhisperEventHandler):
 
     def _timed(self, audio):
         t = time.time()
-        if os.environ.get("PUCK_JAPANESE") == "1":
-            from shared_transcribe import transcribe
-            text = str(transcribe(audio, path_or_hf_repo=self._model,
-                                  initial_prompt=self._initial_prompt)["text"])
-        else:
-            text = self._transcribe(audio)
+        text = self._transcribe(audio)
         return text, time.time() - t
 
     async def _handle_audio_stop(self) -> bool:

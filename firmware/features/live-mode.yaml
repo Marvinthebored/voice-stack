@@ -1,0 +1,176 @@
+# Optional live mode; include after the base Puck package.
+substitutions:
+  live_bridge_ip: '127.0.0.1'  # Validation only; replace with bridge LAN IPv4
+  live_bridge_port: '18860'
+
+esphome:
+  includes:
+    - ../features/live-mode/puck_live.h
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            // Live mode (LIVE-HOTSWAP.md): two rings allocated once (PSRAM), never freed. The mic callback is a
+            // relaxed atomic check in house mode; in live mode a lock-free copy. No heap, no logging in the callback.
+            if (!puck_live::ctl.init("${live_bridge_ip}", ${live_bridge_port}))
+              ESP_LOGE("live", "live mode disabled: ring allocation failed");
+            id(i2s_mics).add_data_callback([](const std::vector<uint8_t> &d) { puck_live::ctl.on_mic(d.data(), d.size()); });
+
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_LWIP_UDP_RECVMBOX_SIZE: "32"     # live mode UDP audio (LIVE-HOTSWAP.md); was 6
+
+globals:
+  - id: live_mic_held         # live mode holds its own microphone listener (balanced start/stop)
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+speaker:
+  - id: !extend mixing_speaker
+    source_speakers:
+      - id: live_mixing_input      # live mode only; started on first audio, stopped on exit
+        timeout: never
+        buffer_duration: 100ms
+
+light:
+  - id: !extend status_ring
+    effects:
+      # Live mode (LIVE-HOTSWAP.md): purple only. Connecting = fast pulse; listening = slow breath that brightens
+      # with the mic; Grok speaking = follows the speaker reference, white-tinted peaks; consulting = circling comet.
+      - addressable_lambda:
+          name: "Live"
+          update_interval: 30ms
+          lambda: |-
+            static uint32_t start = 0; static float lv = 0;
+            if (initial_run) { start = millis(); lv = 0; }
+            const float t = (millis() - start) / 1000.0f;
+            const int n = it.size();
+            const uint8_t ui = puck_live::ctl.ui();
+            if (ui == puck_live::UI_CONNECTING) {
+              const float b = 0.15f + 0.6f * (0.5f + 0.5f * sinf(t * 6.2832f / 0.5f));
+              for (int i = 0; i < n; i++) it[i] = Color(uint8_t(150 * b), 0, uint8_t(255 * b));
+              return;
+            }
+            if (ui == puck_live::UI_CONSULTING) {
+              const float head = fmodf(t / 0.9f, 1.0f) * n;
+              for (int i = 0; i < n; i++) {
+                const float d = fmodf(head - i + n, (float) n);
+                const float b = d < 1.0f ? 1.0f : std::max(0.08f, 1.0f - d / 3.0f);
+                it[((${led_first} + ${led_dir} * i) % n + n) % n] = Color(uint8_t(150 * b), 0, uint8_t(255 * b));
+              }
+              return;
+            }
+            const bool spk = ui == puck_live::UI_SPEAKING;
+            float v = spk ? (id(audio_stack).get_tdm_slot_level_dbfs(1) + 38.0f) / 12.0f
+                          : (id(audio_stack).get_tdm_slot_level_dbfs(0) + 60.0f) / 35.0f;
+            v = v < 0 ? 0 : (v > 1 ? 1 : v);
+            lv += (v - lv) * (v > lv ? 0.5f : 0.3f);
+            const float breath = 0.12f + 0.25f * (0.5f + 0.5f * sinf(t * 6.2832f / 2.4f));
+            const float b = std::min(1.0f, breath + 0.7f * lv);
+            const float w = spk ? lv * lv * 0.6f : 0.0f;
+            for (int i = 0; i < n; i++)
+              it[i] = Color(uint8_t((150 + 105 * w) * b), uint8_t(255 * w * b), uint8_t(255 * b));
+
+script:
+  - id: live_enter   # live mode starts: house is idle; take the speaker path and own a mic listener
+    then:
+      - script.stop: shrug
+      - script.stop: error_then_idle
+      - script.stop: followup_timeout
+      - script.stop: filler_start
+      - lambda: |-
+          puck_typing::source.cancel(*id(typing_mixing_input));
+          id(in_followup) = false;
+          id(heard_speech) = false;
+          id(live_mixing_input).set_audio_stream_info(audio::AudioStreamInfo(16, 1, 48000));
+          if (!id(live_mic_held)) { id(i2s_mics).start(); id(live_mic_held) = true; }
+          id(voice_assistant_phase) = ${phase_live};
+          id(puck_mode_select).publish_state("live");
+          if (${enable_chimes}) id(external_media_player).play_file(id(chime_wake), true, false);
+          ESP_LOGI("live", "live mode: connecting to %s:%d (session %u)", "${live_bridge_ip}", ${live_bridge_port},
+                   puck_live::ctl.session());
+      - script.execute: control_leds
+  - id: live_exit    # live mode ended (any reason); house mode resumes unchanged
+    parameters:
+      reason: int
+    then:
+      - lambda: |-
+          auto &lv = puck_live::ctl;
+          lv.stop_sink_(*id(live_mixing_input));
+          if (id(live_mic_held)) { id(i2s_mics).stop(); id(live_mic_held) = false; }
+          id(puck_mode_select).publish_state("house");
+          static const char *const names[] = {"select", "phrase", "silence", "provider", "gateway", "busy", "bridge stopped"};
+          const char *why = reason >= 0 && reason <= 6 ? names[reason] : reason == 20 ? "no ready" : reason == 21 ? "bridge lost"
+              : reason == 22 ? "max time" : reason == 23 ? "wake word" : reason == 24 ? "mute" : reason == 25 ? "HA disconnected"
+              : reason == 26 ? "socket" : "other";
+          id(live_last_exit).publish_state(std::string(why) + " @" + std::to_string(millis() / 1000));
+          ESP_LOGI("live", "live mode ended: %s (rx %u, lost %u, underruns %u, out drops %u, mic drops %u)", why,
+                   lv.rx_packets(), lv.lost(), lv.underruns(), lv.out_drops(), lv.mic_drops());
+      # Mute and HA loss have already set their own phase. A wake word starts a house turn (its on_listening sets
+      # the phase); if that has not happened yet, go idle quietly. Failures flash red; normal ends chime.
+      - if:
+          condition:
+            lambda: 'return id(voice_assistant_phase) == ${phase_live};'
+          then:
+            - if:
+                condition:
+                  lambda: 'return reason == puck_live::EXIT_WAKE || reason == puck_live::EXIT_MUTE || reason == puck_live::EXIT_HA;'
+                then:
+                  - script.execute: set_idle_phase
+                else:
+                  - if:
+                      condition:
+                        lambda: return puck_live::exit_is_error(reason);
+                      then:
+                        - script.execute: error_then_idle
+                      else:
+                        # 16 Nov 19:35: the bye chime started while the live mixer source was still stopping; the
+                        # announcement pipeline wedged in "playing" and every later reply/chime failed until reboot.
+                        # Start the chime only after the live source has fully stopped.
+                        - wait_until:
+                            condition:
+                              lambda: return id(live_mixing_input).is_stopped();
+                            timeout: 1s
+                        - delay: 300ms
+                        - lambda: if (${enable_chimes}) id(external_media_player).play_file(id(chime_bye), true, false);
+                        - script.execute: set_idle_phase
+
+select:
+  - platform: template
+    id: puck_mode_select
+    name: "Mode"
+    icon: mdi:account-voice
+    options: ["house", "live"]
+    initial_option: "house"
+    optimistic: false
+    restore_value: false
+    set_action:
+      - lambda: |-
+          if (x == "live") puck_live::ctl.request_live();
+          else puck_live::ctl.request_house(puck_live::EXIT_USER);
+
+text_sensor:
+  - platform: template
+    id: live_last_exit
+    name: "Live last exit"
+    icon: mdi:exit-run
+    entity_category: diagnostic
+
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          auto &lv = puck_live::ctl;
+          if (!lv.idle()) {
+            const int ph = id(voice_assistant_phase);
+            const bool can_enter = !id(mic_is_muted) && ph != ${phase_not_ready} && !id(va).is_running() && !id(end_of_turn).is_running() &&
+                ph != ${phase_listening} && ph != ${phase_thinking} && ph != ${phase_replying} &&
+                id(external_media_player).state != media_player::MEDIA_PLAYER_STATE_ANNOUNCING;
+            lv.tick(*id(live_mixing_input), millis(), can_enter, id(audio_stack).get_tdm_slot_level_dbfs(0),
+                    id(audio_stack).get_tdm_slot_level_dbfs(1));
+          }
+          if (lv.take_entered()) id(live_enter).execute();
+          const int r = lv.take_exit();
+          if (r >= 0) id(live_exit).execute(r);

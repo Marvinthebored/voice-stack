@@ -1,4 +1,4 @@
-# Placeholders (20)
+# Placeholders
 
 | Name | Fill in |
 |---|---|
@@ -18,3 +18,15 @@
 | <LOG_DIR> | Existing private writable logs directory |
 | <KEEPWARM_WAV> | Optional short, self-generated or consented speech clip, 16 kHz mono PCM |
 | <GATEWAY_URL>, <GATEWAY_TOKEN>, <AGENT_ID>, <VOICE_USER> | Optional authenticated OpenClaw endpoint, secret, dedicated agent and client user ID |
+| PHONON_CHOICE_FILE | Optional persisted choice path, writable by the server; defaults to ~/.config/voice-stack/house-voice |
+| PHONON_VOICE | Initial stock voice without a persisted choice: Edwin (default) or Teddy |
+| PHONON_BIND / PHONON_PORT | Adapter bind address and port; defaults loopback and 8890. Keep the Wyoming URL aligned |
+| PHONON_CONTROL_TOKEN / phonon_control_authorization | Fresh secret in server environment; in HA secrets prefix the same value with Bearer and a space |
+| phonon_house_voice_url | HA secret containing the adapter URL ending in /v1/house-voice |
+| live_bridge_ip / <BRIDGE_IP> | Bridge LAN IPv4; example loopback is validation only |
+| live_bridge_port / PUCK_LIVE_PORT | Match firmware and bridge UDP port; default 18860 |
+| <PUCK_IP> / PUCK_LIVE_PUCK_IP | LAN IPv4 of the one Puck, used as the bridge's source filter |
+| <NODE_BIN> / <OC_ROOT> | Absolute Node executable and compatible OpenClaw source checkout |
+| <LIVE_CONSULT_SESSION> / PUCK_LIVE_SESSION | Session key for your own agent, e.g. agent:<AGENT_ID>:puck-live |
+| <PUCK_MODE_ENTITY> | HA select for this Puck's live/house mode |
+| OPENCLAW_GATEWAY_TOKEN / OPENCLAW_GATEWAY_PASSWORD | Optional Gateway WebSocket credentials; supply at runtime, never commit |

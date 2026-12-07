@@ -26,7 +26,7 @@
 		<string>--tts-streaming-models</string>
 		<string>phonon-40m-en</string>
 		<string>--tts-voices</string>
-		<string>Edwin</string>
+		<string>House</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

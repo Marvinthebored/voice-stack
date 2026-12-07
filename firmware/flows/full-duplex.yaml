@@ -1,3 +1,4 @@
+# Full-duplex turn handling with optional live mode.
 
 esphome:
   on_boot:
@@ -28,23 +29,33 @@ globals:
 micro_wake_word:
   stop_after_detection: false
   on_wake_word_detected:
-    # P11 (operator): while LISTENING, ignore the wake word (a false wake mid-sentence restarted the run).
+    # Live mode: the house wake word ends live mode; the house turn below then starts as usual.
+    - lambda: |-
+        #ifdef PUCK_LIVE_ENABLED
+        if (puck_live::ctl.in_wake_grace(millis())) ESP_LOGI("live", "WAKE ignored: live mode grace (first 5 s)");
+        else puck_live::ctl.request_house(puck_live::EXIT_WAKE);
+        #endif
+    # P11 (operator, 11 Nov): while LISTENING, ignore the wake word (a false wake mid-sentence restarted the run).
     # Thinking and replying stay interruptible by the wake word (barge-in).
     - if:
         condition:
-          lambda: return id(voice_assistant_phase) == ${phase_listening};
+          lambda: return id(voice_assistant_phase) == ${phase_listening} || puck_live::ctl.in_wake_grace(millis());
         then:
           - logger.log:
               level: INFO
-              format: "WAKE ignored: listening"
+              format: "WAKE ignored: listening or live grace"
         else:
           - script.stop: error_then_idle
+          - script.stop: filler_start
+          - lambda: puck_typing::source.cancel(*id(typing_mixing_input));
           - script.stop: followup_timeout
           - script.stop: end_of_turn   # the interrupted turn must not act on the new one
           - lambda: id(in_followup) = false;
+          # Ring + chime (2026-10-29): white wake wave in the Listen effect, soft two-note chime.
           - lambda: |-
               if (!id(mic_is_muted)) {
                 id(wake_flash) = true;
+                if (${enable_chimes}) id(external_media_player).play_file(id(chime_wake), true, false);
               }
           - if:
               condition:
@@ -88,6 +99,10 @@ voice_assistant:
           not:
             voice_assistant.connected:
         then:
+          - lambda: |-
+              #ifdef PUCK_LIVE_ENABLED
+              puck_live::ctl.request_house(puck_live::EXIT_HA);
+              #endif
           - voice_assistant.stop:
           - micro_wake_word.stop:
           - lambda: id(voice_assistant_phase) = ${phase_not_ready};
@@ -107,14 +122,21 @@ voice_assistant:
     # never opens or extends a follow-up window (schema: followup.opens_only_if).
     - lambda: |-
         bool any = false;
-        for (char c : x) if (isalnum((unsigned char) c) || ((unsigned char) c & 0x80)) { any = true; break; }   // non-ASCII byte = UTF-8 letter (Japanese etc.)
+        for (char c : x) if (isalnum((unsigned char) c) || ((unsigned char) c & 0x80)) { any = true; break; }   // non-ASCII byte = UTF-8 letter
         if (any) id(heard_speech) = true;
   on_stt_vad_end:
     - lambda: |-
         id(voice_assistant_phase) = ${phase_thinking};
         id(thinking_since_ms) = millis();
     - script.execute: control_leds
+    - if:   # P25: typing can be switched off from HA ("Puck Typing")
+        condition:
+          switch.is_on: typing_enabled
+        then:
+          - script.execute: filler_start
   on_tts_start:
+    - script.stop: filler_start
+    - lambda: puck_typing::source.cancel(*id(typing_mixing_input));
     # What happens after this reply is decided by the schema table (puck_schema.h), from the text alone.
     - lambda: |-
         id(reply_next) = puck_schema::reply_next(x, id(in_followup));
@@ -124,10 +146,14 @@ voice_assistant:
         id(voice_assistant_phase) = ${phase_replying};
     - script.execute: control_leds
   on_end:
+    - script.stop: filler_start
+    - lambda: puck_typing::source.cancel(*id(typing_mixing_input));
     # HA's run end arrives before the reply has played; the waiting happens in end_of_turn, which any
     # new session (wake word, follow-up, barge-in) stops, so an old turn can never act on a new one.
     - script.execute: end_of_turn
   on_error:
+    - script.stop: filler_start
+    - lambda: puck_typing::source.cancel(*id(typing_mixing_input));
     - if:
         condition:
           lambda: return id(in_followup) && !id(heard_speech);
@@ -136,6 +162,7 @@ voice_assistant:
           - script.stop: followup_timeout
           - lambda: |-
               id(in_followup) = false;
+              if (${enable_chimes}) id(external_media_player).play_file(id(chime_bye), true, false);
           - script.execute: set_idle_phase
         else:   # P23 (12 Nov): was a second `if` that re-tested in_followup after the branch above cleared it -> red flash
           - if:
@@ -170,6 +197,17 @@ script:
             id(end_of_turn).stop();
             return;
           }
+          #ifdef PUCK_LIVE_ENABLED
+          if (puck_live::ctl.pending()) {   // live mode was requested during this turn (e.g. "switch to live")
+            ESP_LOGI("schema", "end of turn: live mode requested, no follow-up");
+            id(reply_next) = puck_schema::FOLLOWUP;
+            id(heard_speech) = false;
+            id(in_followup) = false;
+            id(voice_assistant_phase) = ${phase_idle};
+            id(end_of_turn).stop();
+            return;
+          }
+          #endif
           int n = id(reply_next);
           id(reply_next) = puck_schema::FOLLOWUP;
           bool spoke = id(heard_speech) && !id(mic_is_muted);
@@ -177,6 +215,7 @@ script:
           id(in_followup) = false;
           if (n == puck_schema::END) {
             ESP_LOGI("schema", "end of conversation (reply rule END)");
+            if (${enable_chimes}) id(external_media_player).play_file(id(chime_bye), true, false);
             id(set_idle_phase).execute();
           } else if (n == puck_schema::IDLE || !spoke) {
             ESP_LOGI("schema", "back to idle (%s)", n == puck_schema::IDLE ? "reply rule IDLE" : "no transcript this turn");
@@ -188,6 +227,7 @@ script:
           condition:
             lambda: return id(in_followup);
           then:
+            - lambda: if (${enable_chimes}) id(external_media_player).play_file(id(chime_follow), true, false);
             - script.execute: followup_timeout
             - voice_assistant.start:   # last action: its on_listening stops this script
   - id: followup_timeout
@@ -200,6 +240,7 @@ script:
           then:
             - voice_assistant.stop:
             - lambda: id(in_followup) = false;
+            - lambda: if (${enable_chimes}) id(external_media_player).play_file(id(chime_bye), true, false);
             - script.execute: set_idle_phase
   - id: error_then_idle   # P18: red Error Flash for 1.5 s (one full double-flash), then idle
     mode: restart
@@ -229,6 +270,10 @@ switch:
     icon: mdi:microphone-off
     lambda: 'return id(mic_is_muted);'
     turn_on_action:
+      - lambda: |-
+          #ifdef PUCK_LIVE_ENABLED
+          puck_live::ctl.request_house(puck_live::EXIT_MUTE);
+          #endif
       - lambda: id(mic_is_muted) = true;
       - microphone.mute: i2s_mics
       - lambda: id(voice_assistant_phase) = ${phase_muted};
@@ -266,6 +311,17 @@ binary_sensor:
           - button.press: factory_reset_btn
 
 interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          if (!puck_typing::source.active()) return;
+          if (!id(typing_enabled).state || id(mic_is_muted) ||
+              id(voice_assistant_phase) != ${phase_thinking} || !id(va).is_running()) {
+            puck_typing::source.cancel(*id(typing_mixing_input));
+            return;
+          }
+          puck_typing::source.tick(*id(typing_mixing_input), millis(), esp_random(),
+              (uint32_t) id(filler_gap_min).state, (uint32_t) id(filler_gap_max).state);
   - interval: 100ms
     then:
       - lambda: |-
@@ -283,7 +339,7 @@ interval:
           } else if (ph == ${phase_replying}) {
             if (id(audio_stack).get_tdm_slot_level_dbfs(1) > -70.0f) id(reply_heard_ms) = now;
             else if (!id(reply_audible) && now - id(reply_heard_ms) > 5000) {
-              // P18 (operator): a reply that never made a sound: stop after 5 s with the red flash.
+              // P18 (operator, 11 Nov): a reply that never made a sound: stop after 5 s with the red flash.
               ESP_LOGW("watchdog", "reply never audible after 5 s: stopping");
               stop = true;
             } else if (now - id(reply_heard_ms) > puck_schema::REPLY_SILENCE_WATCHDOG_MS) {
@@ -292,6 +348,8 @@ interval:
             }
           }
           if (stop) {
+            id(filler_start).stop();
+            puck_typing::source.cancel(*id(typing_mixing_input));
             id(end_of_turn).stop();
             id(followup_timeout).stop();
             id(va).request_stop();

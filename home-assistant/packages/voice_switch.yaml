@@ -1,0 +1,51 @@
+input_select:
+  puck_voice:
+    name: Puck voice
+    options: [Edwin, Teddy]
+
+rest_command:
+  puck_set_house_voice:
+    url: !secret phonon_house_voice_url
+    method: POST
+    headers:
+      authorization: !secret phonon_control_authorization
+    content_type: application/json
+    payload: '{{ {"voice": voice} | to_json }}'
+
+automation:
+  - id: puck_voice_push
+    alias: Puck voice sync
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: input_select.puck_voice
+        to: [Edwin, Teddy]
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: rest_command.puck_set_house_voice
+        data:
+          voice: "{{ states('input_select.puck_voice') }}"
+
+intent_script:
+  PuckVoice:
+    action:
+      # Push synchronously so the confirmation does not race the state automation.
+      - action: rest_command.puck_set_house_voice
+        data:
+          voice: "{{ voice }}"
+        response_variable: pushed_voice
+      - if:
+          - condition: template
+            value_template: "{{ pushed_voice.status == 200 }}"
+        then:
+          - action: input_select.select_option
+            target: {entity_id: input_select.puck_voice}
+            data:
+              option: "{{ voice }}"
+      - stop: "Return the adapter result to intent speech"
+        response_variable: pushed_voice
+    speech:
+      text: >-
+        {{ "It's " ~ (voice | title) ~ "." if action_response is defined and
+        action_response.status == 200 else "I couldn't switch voices." }}
