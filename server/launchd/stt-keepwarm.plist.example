@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>KEEPWARM_WAV</key>
+		<string>&lt;KEEPWARM_WAV&gt;</string>
+		<key>STT_PORT</key>
+		<string>&lt;STT_PORT&gt;</string>
+		<key>STT_PYTHON</key>
+		<string>&lt;STT_PYTHON&gt;</string>
+	</dict>
+	<key>Label</key>
+	<string>org.example.voice.stt-keepwarm</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>&lt;SERVER_DIR&gt;/stt-keepwarm.sh</string>
+	</array>
+	<key>StandardErrorPath</key>
+	<string>&lt;LOG_DIR&gt;/stt-keepwarm.log</string>
+	<key>StandardOutPath</key>
+	<string>&lt;LOG_DIR&gt;/stt-keepwarm.log</string>
+	<key>StartInterval</key>
+	<integer>300</integer>
+	<key>WorkingDirectory</key>
+	<string>&lt;SERVER_DIR&gt;</string>
+</dict>
+</plist>

@@ -1,0 +1,77 @@
+# Voice core shared by every satellite: phase codes, the conversation schema header (GENERATED, see
+# scripts/sync-schema.sh), the turn-state globals, wake-word engine + VAD + "Last wake word" sensor, and the
+# voice_assistant settings (no HA-side noise suppression/AGC). The turn handlers live in flows/.
+# Needs from the board: microphone i2s_mics, media_player external_media_player.
+
+substitutions:
+  phase_idle: '1'
+  phase_listening: '2'
+  phase_thinking: '3'
+  phase_replying: '4'
+  phase_not_ready: '10'
+  phase_error: '11'
+  phase_muted: '12'
+  phase_shrug: '13'
+  phase_live: '14'                 # Reserved for optional live mode
+
+esphome:
+  includes:
+    - ../common/headers/puck_schema.h
+
+globals:
+  - id: init_in_progress
+    type: bool
+    restore_value: false
+    initial_value: 'true'
+  - id: voice_assistant_phase
+    type: int
+    restore_value: false
+    initial_value: ${phase_not_ready}
+  - id: reply_next            # puck_schema::Next for the current reply (FOLLOWUP/END/IDLE), set in on_tts_start
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: thinking_since_ms     # watchdog: when the current thinking phase began
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: heard_speech          # this session produced a non-empty transcript (gates the follow-up window)
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: in_followup           # current session is a follow-up window opened after a reply
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+micro_wake_word:
+  id: mww
+  microphone: i2s_mics
+  vad:
+    model: https://github.com/esphome/micro-wake-word-models/raw/main/models/v2/vad.json
+  on_wake_word_detected:
+    # Which model fired, for false-wake hunting (2026-10-28): device log + HA history.
+    - logger.log:
+        level: INFO
+        format: "WAKE: %s"
+        args: [wake_word.c_str()]
+    - text_sensor.template.publish:
+        id: last_wake_word
+        state: !lambda return wake_word + " @" + std::to_string(millis() / 1000);
+
+voice_assistant:
+  id: va
+  microphone: i2s_mics
+  media_player: external_media_player
+  micro_wake_word: mww
+  use_wake_word: false
+  # No noise suppression anywhere in this chain (esp_aec only; esp_afe is parked). HA-side NS stays off for now.
+  noise_suppression_level: 0
+  auto_gain: 0 dbfs
+  volume_multiplier: 1
+
+text_sensor:
+  - platform: template
+    id: last_wake_word
+    name: "Last wake word"
+    icon: mdi:account-voice

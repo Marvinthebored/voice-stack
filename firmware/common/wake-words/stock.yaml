@@ -1,0 +1,9 @@
+# Optional standalone stock wake models, downloaded by ESPHome at build time.
+
+micro_wake_word:
+  models:
+    - model: okay_nabu
+    - model: hey_jarvis
+    - model: alexa
+    # Optional: add another model entry pointing to your own manifest.
+    # - model: "<CUSTOM_WAKE_MANIFEST>"

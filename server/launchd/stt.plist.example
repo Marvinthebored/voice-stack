@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>org.example.voice.stt</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>&lt;STT_PYTHON&gt;</string>
+		<string>-m</string>
+		<string>stt_speculative</string>
+		<string>--uri</string>
+		<string>tcp://&lt;WYOMING_BIND&gt;:&lt;STT_PORT&gt;</string>
+		<string>--model</string>
+		<string>mlx-community/whisper-large-v3-turbo</string>
+		<string>--language</string>
+		<string>en</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>&lt;LOG_DIR&gt;/stt.log</string>
+	<key>StandardOutPath</key>
+	<string>&lt;LOG_DIR&gt;/stt.log</string>
+	<key>WorkingDirectory</key>
+	<string>&lt;SERVER_DIR&gt;</string>
+</dict>
+</plist>

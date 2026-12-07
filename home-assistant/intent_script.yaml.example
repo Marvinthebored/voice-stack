@@ -1,0 +1,13 @@
+# Merge these entries into HA's intent_script configuration.
+PuckClose:
+  speech:
+    text: "Bye!"
+PuckDismiss:
+  speech:
+    text: "Okay."
+PuckThanks:
+  speech:
+    text: "You're welcome."
+VoiceSourceMute:
+  speech:
+    text: "Use the mute button on this device."

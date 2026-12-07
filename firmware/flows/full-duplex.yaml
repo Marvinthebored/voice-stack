@@ -1,0 +1,318 @@
+
+esphome:
+  on_boot:
+    - priority: -100
+      then:
+        - delay: 10min
+        - if:
+            condition:
+              lambda: return id(init_in_progress);
+            then:
+              - lambda: id(init_in_progress) = false;
+              - script.execute: control_leds
+
+globals:
+  - id: mic_is_muted
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: reply_audible         # P18: any sound since the reply started (playback reference)
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: reply_heard_ms        # watchdog: last time the reply was audible (playback reference)
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+micro_wake_word:
+  stop_after_detection: false
+  on_wake_word_detected:
+    # P11 (operator): while LISTENING, ignore the wake word (a false wake mid-sentence restarted the run).
+    # Thinking and replying stay interruptible by the wake word (barge-in).
+    - if:
+        condition:
+          lambda: return id(voice_assistant_phase) == ${phase_listening};
+        then:
+          - logger.log:
+              level: INFO
+              format: "WAKE ignored: listening"
+        else:
+          - script.stop: error_then_idle
+          - script.stop: followup_timeout
+          - script.stop: end_of_turn   # the interrupted turn must not act on the new one
+          - lambda: id(in_followup) = false;
+          - lambda: |-
+              if (!id(mic_is_muted)) {
+                id(wake_flash) = true;
+              }
+          - if:
+              condition:
+                switch.is_off: mic_mute_switch
+              then:
+                - if:
+                    condition:
+                      voice_assistant.is_running:
+                    then:
+                      # Barge-in: cut the reply, then open a fresh listening session.
+                      - voice_assistant.stop:
+                      - wait_until:
+                          condition:
+                            not:
+                              voice_assistant.is_running:
+                          timeout: 1s
+                      - voice_assistant.start:
+                          wake_word: !lambda return wake_word;
+                    else:
+                      # Wake during a plain announcement (not a VA reply): stop it, then listen.
+                      - if:
+                          condition:
+                            media_player.is_announcing:
+                          then:
+                            - media_player.stop:
+                                announcement: true
+                      - voice_assistant.start:
+                          wake_word: !lambda return wake_word;
+
+voice_assistant:
+  on_client_connected:
+    - lambda: id(init_in_progress) = false;
+    - micro_wake_word.start:
+    # L5 (18 Nov): a reconnect must keep the mute light. It forced idle, so a muted puck went dark and deaf for 38 h.
+    - script.execute: set_idle_phase
+  on_client_disconnected:
+    # P16 (11 Nov): act only when NO voice client is left. On an HA reconnect the old connection's disconnect can
+    # arrive after the new one connected; that left the puck 'not ready' (orange) with the wake word off.
+    - if:
+        condition:
+          not:
+            voice_assistant.connected:
+        then:
+          - voice_assistant.stop:
+          - micro_wake_word.stop:
+          - lambda: id(voice_assistant_phase) = ${phase_not_ready};
+          - script.execute: control_leds
+  on_listening:
+    - script.stop: shrug   # P21: a new session must not be set idle by a running shrug
+    - script.stop: error_then_idle
+    - script.stop: end_of_turn   # a new session started: an older turn's pending end must not touch it
+    - lambda: |-
+        id(voice_assistant_phase) = ${phase_listening};
+        id(reply_next) = puck_schema::FOLLOWUP;
+    - script.execute: control_leds
+  on_stt_vad_start:
+    - script.stop: followup_timeout
+  on_stt_end:
+    # Only a real transcript counts as operator speaking. Noise that STT rejects (empty text)
+    # never opens or extends a follow-up window (schema: followup.opens_only_if).
+    - lambda: |-
+        bool any = false;
+        for (char c : x) if (isalnum((unsigned char) c) || ((unsigned char) c & 0x80)) { any = true; break; }   // non-ASCII byte = UTF-8 letter (Japanese etc.)
+        if (any) id(heard_speech) = true;
+  on_stt_vad_end:
+    - lambda: |-
+        id(voice_assistant_phase) = ${phase_thinking};
+        id(thinking_since_ms) = millis();
+    - script.execute: control_leds
+  on_tts_start:
+    # What happens after this reply is decided by the schema table (puck_schema.h), from the text alone.
+    - lambda: |-
+        id(reply_next) = puck_schema::reply_next(x, id(in_followup));
+        id(reply_heard_ms) = millis();
+        id(reply_audible) = false;   // P18
+        ESP_LOGI("schema", "reply routed to %d", id(reply_next));
+        id(voice_assistant_phase) = ${phase_replying};
+    - script.execute: control_leds
+  on_end:
+    # HA's run end arrives before the reply has played; the waiting happens in end_of_turn, which any
+    # new session (wake word, follow-up, barge-in) stops, so an old turn can never act on a new one.
+    - script.execute: end_of_turn
+  on_error:
+    - if:
+        condition:
+          lambda: return id(in_followup) && !id(heard_speech);
+        then:
+          # Follow-up window heard only noise (STT empty): end like a timeout (schema: followup.on_timeout).
+          - script.stop: followup_timeout
+          - lambda: |-
+              id(in_followup) = false;
+          - script.execute: set_idle_phase
+        else:   # P23 (12 Nov): was a second `if` that re-tested in_followup after the branch above cleared it -> red flash
+          - if:
+              condition:
+                lambda: return !id(init_in_progress) && !id(in_followup);
+              then:
+                - script.execute: error_then_idle  # cancellable on wake/listening; no stale inline delay
+
+script:
+  - id: end_of_turn
+    mode: restart
+    then:
+      # voice_assistant stays STREAMING_RESPONSE until the announcement finished, so is_running is the
+      # end-of-reply signal. A stalled reply is ended by the watchdog (interval below), not by these timeouts.
+      - wait_until:
+          condition:
+            not:
+              voice_assistant.is_running:
+          timeout: 600s
+      - wait_until:
+          condition:
+            not:
+              media_player.is_announcing:
+          timeout: 60s
+      - mixer_speaker.apply_ducking:   # release the reply's ducking
+          id: media_mixing_input
+          decibel_reduction: 0
+          duration: 300ms
+      - lambda: |-
+          if (id(va).is_running()) {   // a newer session already started (barge-in): this old turn must not act
+            ESP_LOGI("schema", "stale end of turn ignored");
+            id(end_of_turn).stop();
+            return;
+          }
+          int n = id(reply_next);
+          id(reply_next) = puck_schema::FOLLOWUP;
+          bool spoke = id(heard_speech) && !id(mic_is_muted);
+          id(heard_speech) = false;
+          id(in_followup) = false;
+          if (n == puck_schema::END) {
+            ESP_LOGI("schema", "end of conversation (reply rule END)");
+            id(set_idle_phase).execute();
+          } else if (n == puck_schema::IDLE || !spoke) {
+            ESP_LOGI("schema", "back to idle (%s)", n == puck_schema::IDLE ? "reply rule IDLE" : "no transcript this turn");
+            id(shrug).execute();   // P21: silent give-up
+          } else {
+            id(in_followup) = true;
+          }
+      - if:
+          condition:
+            lambda: return id(in_followup);
+          then:
+            - script.execute: followup_timeout
+            - voice_assistant.start:   # last action: its on_listening stops this script
+  - id: followup_timeout
+    mode: restart
+    then:
+      - delay: !lambda 'return puck_schema::FOLLOWUP_WINDOW_MS;'
+      - if:
+          condition:
+            lambda: return id(in_followup) && !id(heard_speech);
+          then:
+            - voice_assistant.stop:
+            - lambda: id(in_followup) = false;
+            - script.execute: set_idle_phase
+  - id: error_then_idle   # P18: red Error Flash for 1.5 s (one full double-flash), then idle
+    mode: restart
+    then:
+      - lambda: id(voice_assistant_phase) = ${phase_error};
+      - script.execute: control_leds
+      - delay: 1500ms
+      - script.execute: set_idle_phase
+  - id: shrug   # P21: give-up indicator, then idle
+    mode: restart
+    then:
+      - lambda: |-
+          id(voice_assistant_phase) = ${phase_shrug};
+      - script.execute: control_leds
+      - delay: 1000ms
+      - script.execute: set_idle_phase
+  - id: set_idle_phase
+    then:
+      - lambda: |-
+          id(voice_assistant_phase) = id(mic_is_muted) ? ${phase_muted} : ${phase_idle};
+      - script.execute: control_leds
+
+switch:
+  - platform: template
+    id: mic_mute_switch
+    name: "Microphone Mute"
+    icon: mdi:microphone-off
+    lambda: 'return id(mic_is_muted);'
+    turn_on_action:
+      - lambda: id(mic_is_muted) = true;
+      - microphone.mute: i2s_mics
+      - lambda: id(voice_assistant_phase) = ${phase_muted};
+      - script.execute: control_leds
+    turn_off_action:
+      - lambda: id(mic_is_muted) = false;
+      - microphone.unmute: i2s_mics
+      - script.execute: set_idle_phase
+
+
+binary_sensor:
+  - platform: gpio
+    id: boot_button
+    internal: true
+    pin:
+      number: GPIO0
+      mode: INPUT_PULLUP
+      inverted: true
+      ignore_strapping_warning: true
+    on_multi_click:
+      # L5 (18 Nov): mute toggled with no HA caller (16 Nov 22:28, mid-turn). GPIO0 is a strapping pin: ignore the
+      # first 10 s after boot and accept only a real press (100 ms to 2 s), not a glitch.
+      - timing:
+          - ON for 100ms to 2s
+          - OFF for at least 50ms
+        then:
+          - if:
+              condition:
+                lambda: return millis() > 10000;
+              then:
+                - switch.toggle: mic_mute_switch
+      - timing:
+          - ON for at least 10s
+        then:
+          - button.press: factory_reset_btn
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          if (id(voice_assistant_phase) == ${phase_replying} && id(audio_stack).get_tdm_slot_level_dbfs(1) > -70.0f)
+            id(reply_audible) = true;
+  - interval: 1s
+    then:
+      - lambda: |-
+          uint32_t now = millis();
+          int ph = id(voice_assistant_phase);
+          bool stop = false;
+          if (ph == ${phase_thinking} && now - id(thinking_since_ms) > puck_schema::THINKING_WATCHDOG_MS) {
+            ESP_LOGW("watchdog", "no reply after %u s: stopping", puck_schema::THINKING_WATCHDOG_MS / 1000);
+            stop = true;
+          } else if (ph == ${phase_replying}) {
+            if (id(audio_stack).get_tdm_slot_level_dbfs(1) > -70.0f) id(reply_heard_ms) = now;
+            else if (!id(reply_audible) && now - id(reply_heard_ms) > 5000) {
+              // P18 (operator): a reply that never made a sound: stop after 5 s with the red flash.
+              ESP_LOGW("watchdog", "reply never audible after 5 s: stopping");
+              stop = true;
+            } else if (now - id(reply_heard_ms) > puck_schema::REPLY_SILENCE_WATCHDOG_MS) {
+              ESP_LOGW("watchdog", "replying but silent for %u s: stopping", puck_schema::REPLY_SILENCE_WATCHDOG_MS / 1000);
+              stop = true;
+            }
+          }
+          if (stop) {
+            id(end_of_turn).stop();
+            id(followup_timeout).stop();
+            id(va).request_stop();
+            id(external_media_player).make_call().set_command(media_player::MEDIA_PLAYER_COMMAND_STOP).set_announcement(true).perform();
+            id(heard_speech) = false;
+            id(in_followup) = false;
+            id(error_then_idle).execute();   // P18: red flash stays visible (was overwritten by idle at once)
+          }
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            and:
+              - api.connected:
+              - lambda: return !id(init_in_progress) && !id(mic_is_muted) && id(voice_assistant_phase) == ${phase_idle};
+              - not:
+                  voice_assistant.is_running:
+              - not:
+                  micro_wake_word.is_running:
+          then:
+            - logger.log:
+                level: WARN
+                format: "Wake word not running while idle - restarting it"
+            - micro_wake_word.start:

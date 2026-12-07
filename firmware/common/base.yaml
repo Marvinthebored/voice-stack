@@ -1,0 +1,47 @@
+# Base for every satellite: identity, ESP32-S3 (16 MB flash, octal PSRAM), logging, API/OTA ids,
+# Wi-Fi fallback hotspot "<friendly_name> Setup", restart + factory reset buttons.
+# Needs substitutions: name, friendly_name (set them in devices/<device>.yaml).
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  min_version: 2026.4.0
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+api:
+  id: api_id
+
+ota:
+  - platform: esphome
+    id: ota_esphome
+
+wifi:
+  power_save_mode: none
+  ap:
+    ssid: "${friendly_name} Setup"
+
+captive_portal:
+
+button:
+  - platform: factory_reset
+    id: factory_reset_btn
+    internal: true
+  - platform: restart
+    name: Restart
+    entity_category: config

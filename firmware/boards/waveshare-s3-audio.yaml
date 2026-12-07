@@ -1,0 +1,235 @@
+# Board: Waveshare ESP32-S3-AUDIO-Board ("Puck"). ES7210 4-ch ADC + ES8311 DAC on ONE full-duplex TDM bus owned by
+# esp_audio_stack (48 kHz on the wire, 16 kHz mono to wake word/Assist), playback reference on TDM slot 1 -> esp_aec
+# echo cancellation, TCA9555 IO expander (amp enable), 6 x WS2812 ring on GPIO38 (ring look: ui/led-ring-6.yaml).
+# Detail and history: projects/voice-assistant/esphome/NOTES.md and PATCHES.md.
+#   TDM slot 0 = right mic, slot 1 = playback reference, slot 2 = left mic, 3 = unused.
+# Provides: i2s_mics, i2s_audio_speaker, mixing_speaker (+ announcement/media inputs), external_media_player,
+# audio_stack, aec_processor, amp_enable, AEC switch/select, TDM level sensors, mic gain.
+
+substitutions:
+  i2s_mclk: GPIO12
+  i2s_bclk: GPIO13
+  i2s_lrclk: GPIO14
+  i2s_din: GPIO15
+  i2s_dout: GPIO16
+  i2c_sda: GPIO11
+  i2c_scl: GPIO10
+  led_pin: GPIO38
+  led_num: '6'
+  led_first: '4'   # physical index of logical LED 1 (blue in Calibrate, next to the USB socket; operator 2026-10-29)
+  led_dir: '1'     # +1 or -1: direction the waves travel
+  amp_ctrl: '8'             # PA_EN on TCA9555 EXIO8, ACTIVE HIGH
+
+  bus_rate: '48000'         # physical I2S rate. Fallback 16000 if DMA allocation fails.
+
+  volume_min: '0.4'
+  volume_max: '1.0'
+
+esphome:
+  on_boot:
+    - priority: -50
+      then:
+        # 2026-11-06: the AEC select restores its label but never ran set_action on boot,
+        # so the puck ran sr_low_cost (deaf STT) while HA showed fd_low_cost. Re-apply it.
+        - delay: 3s
+        - lambda: |-
+            auto call = id(aec_mode_select).make_call();
+            call.set_option(id(aec_mode_select).current_option());
+            call.perform();
+
+esp32:
+  variant: esp32s3
+  framework:
+    version: recommended
+    sdkconfig_options:
+      CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB: "y"
+      CONFIG_SPIRAM_RODATA: "y"
+      CONFIG_SPIRAM_FETCH_INSTRUCTIONS: "y"
+      CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC: "y"   # keep TLS out of internal RAM (DMA headroom)
+
+external_components:
+  - source: github://n-IA-hane/esphome-audio-stack@v2026.9.2
+    components: [esp_aec]
+  # Local copy of ESPHome 2026.8.2 speaker (incl. media_player) with INITIAL_BUFFER_MS 1000 -> 100 (2026-10-29).
+  # Local copy of ESPHome 2026.8.2 audio (audio_reader 1s no-data fuse, 2026-11-13).
+  - source:
+      type: local
+      path: ../common/components
+    components: [speaker, audio, esp_audio_stack]
+
+i2c:
+  - id: internal_i2c
+    sda: ${i2c_sda}
+    scl: ${i2c_scl}
+    scan: true
+    frequency: 100kHz
+
+tca9555:
+  - id: ioexp
+    i2c_id: internal_i2c
+    address: 0x20
+
+# -----------------------------------------------------------------------------
+# Audio: one owner for the shared bus. No i2s_audio / audio_adc / audio_dac here -
+# esp_audio_stack configures ES7210 + ES8311 itself via esp_codec_dev.
+# -----------------------------------------------------------------------------
+esp_audio_stack:
+  id: audio_stack
+  processor_id: aec_processor
+  sample_rate: ${bus_rate}
+  output_sample_rate: 16000
+  bits_per_sample: 32
+  slot_bit_width: 32
+
+  i2s_mclk_pin: ${i2s_mclk}
+  i2s_bclk_pin: ${i2s_bclk}
+  i2s_lrclk_pin: ${i2s_lrclk}
+  i2s_din_pin: ${i2s_din}
+  i2s_dout_pin: ${i2s_dout}
+
+  use_tdm_reference: true
+  tdm_total_slots: 4
+  tdm_mic_slot: 0            # single mic for esp_aec (right mic); slot 2 = left mic unused
+  tdm_ref_slot: 1
+  tdm_tx_slot: 0
+
+  codec:
+    i2c_id: internal_i2c
+    input:
+      type: es7210
+      address: 0x40
+      mic_selected: 0x0F
+      gain_db: 24.0
+    output:
+      type: es8311
+      address: 0x18
+      use_mclk: true
+      no_dac_ref: true
+
+  audio_task_stack_in_psram: true
+  buffers_in_psram: true
+  audio_effects:
+    rate_cvt_complexity: 3
+    rate_cvt_perf_type: speed
+  master_volume_min_db: -30.0
+
+  on_amplifier_required:
+    - switch.turn_on: amp_enable
+  on_amplifier_idle:
+    - switch.turn_off: amp_enable
+
+# esp_aec instead of esp_afe: the AFE's 1024-sample frame x3 (48 kHz) needs 20 DMA
+# descriptors of 192 TDM frames; the stack caps at 16 -> I2S error state. esp_aec's
+# 256-sample frame fits in 5. Trade: single mic, no NS/SE. Revisit if upstream lifts the cap.
+esp_aec:
+  id: aec_processor
+  sample_rate: 16000
+  mode: fd_low_cost      # 2026-11-06: sr_low_cost made STT deaf; fd_low_cost is the verified mode (select below restores it too)
+  filter_length: 4
+
+microphone:
+  - platform: esp_audio_stack
+    id: i2s_mics
+    esp_audio_stack_id: audio_stack
+
+speaker:
+  - platform: esp_audio_stack
+    id: i2s_audio_speaker
+    esp_audio_stack_id: audio_stack
+    sample_rate: ${bus_rate}
+    bits_per_sample: 16
+    timeout: 1s
+    buffer_duration: 128ms
+
+  - platform: mixer
+    id: mixing_speaker
+    output_speaker: i2s_audio_speaker
+    num_channels: 1
+    source_speakers:
+      - id: announcement_mixing_input
+        timeout: never
+      - id: media_mixing_input
+        timeout: never
+
+  - platform: resampler
+    id: announcement_resampling_speaker
+    output_speaker: announcement_mixing_input
+  - platform: resampler
+    id: media_resampling_speaker
+    output_speaker: media_mixing_input
+
+media_player:
+  - platform: speaker
+    id: external_media_player
+    name: None
+    volume_increment: 0.01
+    volume_min: ${volume_min}
+    volume_max: ${volume_max}
+    announcement_pipeline:
+      speaker: announcement_resampling_speaker
+      format: FLAC
+      num_channels: 1
+      sample_rate: 48000
+    media_pipeline:
+      speaker: media_resampling_speaker
+      format: FLAC
+      num_channels: 1
+      sample_rate: 48000
+    # Amp gating now lives in esp_audio_stack on_amplifier_required/idle.
+
+switch:
+  - platform: gpio
+    id: amp_enable
+    name: Amplifier
+    icon: mdi:speaker
+    entity_category: config
+    pin:
+      tca9555: ioexp
+      number: ${amp_ctrl}
+      mode: OUTPUT
+      inverted: false
+    restore_mode: ALWAYS_OFF
+
+  - platform: esp_audio_stack
+    esp_audio_stack_id: audio_stack
+    aec:
+      name: "Echo Cancellation"
+      restore_mode: RESTORE_DEFAULT_ON
+
+
+# Bring-up diagnostics: RMS dBFS per TDM slot. Slot 1 must rise during playback (it is the
+# playback reference); if it does not, AEC has nothing to subtract.
+sensor:
+  - platform: esp_audio_stack
+    esp_audio_stack_id: audio_stack
+    tdm_slot_levels:
+      - slot: 0
+        name: "TDM slot 0 (right mic)"
+      - slot: 1
+        name: "TDM slot 1 (playback ref)"
+      - slot: 2
+        name: "TDM slot 2 (left mic)"
+      - slot: 3
+        name: "TDM slot 3 (unused)"
+
+select:
+  - platform: template
+    id: aec_mode_select
+    name: "AEC Mode"
+    entity_category: config
+    options: ["sr_low_cost", "sr_high_perf", "fd_low_cost", "fd_high_perf"]
+    initial_option: "fd_low_cost"
+    optimistic: false
+    restore_value: true
+    set_action:
+      - esp_aec.set_mode:
+          id: aec_processor
+          mode: !lambda 'return x;'
+      - lambda: 'id(aec_mode_select).publish_state(id(aec_processor).get_mode_name());'
+
+number:
+  - platform: esp_audio_stack
+    esp_audio_stack_id: audio_stack
+    mic_gain:
+      name: "Mic Gain"
+      initial_value: 16   # dB until HA sets one; Puck 1 runs at 16 (20 Nov: a new puck at 0 dB was below the STT gate)

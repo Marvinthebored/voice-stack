@@ -1,0 +1,37 @@
+# =============================================================================
+# Puck v2 - Waveshare ESP32-S3-AUDIO-Board, full-duplex audio via esp_audio_stack
+# ESPHome 2026.8.x, ESP-IDF.
+#
+# Why v2: stock ESPHome ran the shared ES7210/ES8311 bus at 16 kHz (mic bus was
+# the I2S master and micro_wake_word demands a native 16 kHz mic), so playback
+# was capped at 16 kHz and there was no echo cancellation. esp_audio_stack owns
+# the bus as ONE full-duplex TDM peripheral: 48 kHz on the wire, 16 kHz mono to
+# the wake word / Assist, one physical mic + the board's analog playback
+# reference (ES7210 CH3) fed to Espressif AEC.
+#
+# Topology facts (verified by jyoushiki on this board revision, see NOTES.md):
+#   TDM slot 0 = right mic, slot 1 = playback reference, slot 2 = left mic, 3 = unused.
+#   Codecs need 32-bit words in 32-bit slots.
+# Open risk: at 48 kHz the 4x32 frame needs more DMA-capable RAM than the
+# jyoushiki build had free (they settled on 16 kHz). This build has no BLE and
+# fewer components, so we try 48 kHz first. Fallback = sample_rate 16000.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Profile = one physical model with its standard configuration. Devices (devices/*.yaml) include a profile and
+# set name/friendly_name. Package order matters only for list order (includes, intervals, mixer inputs).
+
+packages:
+  base: !include ../common/base.yaml
+  security: !include ../common/security.yaml
+  voice: !include ../common/voice-core.yaml
+  board: !include ../boards/waveshare-s3-audio.yaml
+  ring: !include ../ui/led-ring-6.yaml
+  wake_stock: !include ../common/wake-words/stock.yaml
+  flow: !include ../flows/full-duplex.yaml
+
+logger:
+  level: DEBUG
+
+wifi:
+  reboot_timeout: 10min

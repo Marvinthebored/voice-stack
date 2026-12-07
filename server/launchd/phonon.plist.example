@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PHONON_PYTHON</key>
+		<string>&lt;PHONON_PYTHON&gt;</string>
+		<key>PHONON_VOICE</key>
+		<string>Edwin</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>org.example.voice.phonon</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>&lt;SERVER_DIR&gt;/start-phonon.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>&lt;LOG_DIR&gt;/phonon.log</string>
+	<key>StandardOutPath</key>
+	<string>&lt;LOG_DIR&gt;/phonon.log</string>
+	<key>WorkingDirectory</key>
+	<string>&lt;SERVER_DIR&gt;</string>
+</dict>
+</plist>

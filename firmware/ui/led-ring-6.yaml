@@ -1,0 +1,252 @@
+# UI: 6-LED status ring (Puck). Effects designed with operator in the simulator (29 Oct) plus later P-patches.
+# control_leds maps voice_assistant_phase -> effect; flows call it after every phase change.
+# Needs from the board: light pin/count substitutions (led_pin, led_num, led_first, led_dir) and audio_stack
+# (the Listen/Speak effects read TDM slot levels: slot 0 mic, slot 1 playback reference).
+
+esphome:
+  on_boot:
+    - priority: 375
+      then:
+        - script.execute: control_leds
+
+wifi:
+  on_connect:
+    - script.execute: control_leds
+  on_disconnect:
+    - script.execute: control_leds
+
+globals:
+  - id: wake_flash          # next Listen effect starts with the wake wave (2026-10-29)
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_ring
+    name: "Status Ring"
+    pin: ${led_pin}
+    num_leds: ${led_num}
+    chipset: WS2812
+    rgb_order: RGB
+    default_transition_length: 150ms
+    gamma_correct: 2.2   # simulator values are perceptual (2026-10-29)
+    effects:
+      - pulse:
+          name: "Pulse Slow"
+          min_brightness: 30%
+          max_brightness: 100%
+          transition_length: 2000ms
+          update_interval: 3000ms
+      - pulse:
+          name: "Pulse Fast"
+          min_brightness: 30%
+          max_brightness: 100%
+          transition_length: 300ms
+          update_interval: 600ms
+      # ---- Ring effects, designed with operator in the simulator (2026-10-29) ----
+      # Logical LED 1 = physical index ${led_first} (next to the USB socket); waves travel in ${led_dir} direction.
+      # Listening: optional white wake wave (sweep 0.4 s, fade 0.06 s), then a soft breath that
+      # follows the left-mic level. Also used for follow-up windows (no wave).
+      - addressable_lambda:
+          name: "Listen"
+          update_interval: 30ms
+          lambda: |-
+            static uint32_t start = 0; static float lv = 0; static bool flash = false;
+            if (initial_run) { start = millis(); lv = 0; flash = id(wake_flash); id(wake_flash) = false; }
+            const float t = (millis() - start) / 1000.0f;
+            const int n = it.size();
+            auto ease = [](float v) { v = v < 0 ? 0 : (v > 1 ? 1 : v); return v * v * (3 - 2 * v); };
+            const float S = 0.4f, F = 0.06f, ST = S / n;
+            if (flash && t < 2 * S + F) {
+              for (int i = 0; i < n; i++) {
+                float b = std::min(ease((t - i * ST) / F), 1 - ease((t - S - i * ST) / F));
+                it[((${led_first} + ${led_dir} * i) % n + n) % n] = Color(255 * b, 255 * b, 255 * b);
+              }
+              return;
+            }
+            const float tt = flash ? t - (2 * S + F) : t;
+            // Two clearly different looks (operator 2026-10-29):
+            //  - silence: all six LEDs breathe together (12%..42%, 1.6 s)
+            //  - voice:   the whole ring follows the voice level, fast, wide range
+            static float mx = 0; static uint32_t last_voice = 0;
+            if (initial_run) { mx = 0; last_voice = 0; }
+            float v = (id(audio_stack).get_tdm_slot_level_dbfs(0) + 60.0f) / 35.0f;   // -60..-25 dBFS, slot 0 = the mic AEC/STT use
+            v = v < 0 ? 0 : (v > 1 ? 1 : v);
+            lv += (v - lv) * (v > lv ? 0.5f : 0.3f);   // P17: faster release
+            if (lv > 0.12f) last_voice = millis();
+            // P17: amber = operator's voice only; back to the teal breath ~0.1 s after it stops.
+            const float target = (millis() - last_voice < 120) ? 1.0f : 0.0f;
+            mx += (target - mx) * (target > mx ? 0.5f : 0.35f);
+            const float br = 0.12f + 0.30f * (0.5f + 0.5f * sinf(tt * 6.2832f / 1.6f));
+            // Voice: whole ring follows the level (omnidirectional), 3%..100%, tinting toward white
+            // at loud peaks so it reads as a meter, not the breath.
+            const float vu = 0.03f + 0.97f * lv;
+            const float w = lv * lv * 0.5f;
+            // Breath = teal; voice meter = warm amber (white-hot at peaks). Crossfade by mx (operator 2026-10-29).
+            const float br_r = 40 * br, br_g = 230 * br, br_b = 170 * br;
+            const float vr = (255) * vu, vg = (150 + (255 - 150) * w) * vu, vb = (20 + (255 - 20) * w) * vu;
+            for (int i = 0; i < n; i++) {
+              it[i] = Color((1 - mx) * br_r + mx * vr, (1 - mx) * br_g + mx * vg, (1 - mx) * br_b + mx * vb);
+            }
+      # Thinking: rolling purple wave (sweep 0.7 s, fade 0.2 s). Each wave fills from the LED the
+      # previous one left lit, then empties until one LED remains; starts go 1, 6, 5, 4... Never dark.
+      - addressable_lambda:
+          name: "Think"
+          update_interval: 30ms
+          lambda: |-
+            static uint32_t start = 0;
+            if (initial_run) start = millis();
+            const float t = (millis() - start) / 1000.0f;
+            const int n = it.size();
+            auto ease = [](float v) { v = v < 0 ? 0 : (v > 1 ? 1 : v); return v * v * (3 - 2 * v); };
+            const float S = 0.7f, F = 0.2f, ST = S / n, T = S + (n - 2) * ST + F;
+            const int k = (int) (t / T);
+            const float tau = t - k * T;
+            const int s0 = ((-k) % n + n) % n;
+            for (int j = 0; j < n; j++) {
+              float fill = (j == 0 && k > 0) ? 1.0f : ease((tau - j * ST) / F);
+              float emp = (j == n - 1) ? 1.0f : 1 - ease((tau - S - j * ST) / F);
+              float b = std::min(fill, emp);
+              int li = (s0 + j) % n;
+              it[((${led_first} + ${led_dir} * li) % n + n) % n] = Color(0, 90 * b, 255 * b);   // P24: thinking = blue
+            }
+      # Speaking: brightness follows the playback reference level (what the speaker is playing).
+      - addressable_lambda:
+          name: "Speak"
+          update_interval: 30ms
+          lambda: |-
+            // P27 (operator): magenta = the bot's voice only, flickering on syllables; anything quieter
+            // (silence before the reply) shows the blue thinking
+            // wave once no voice has been heard for VOICE_HOLD_MS, so short gaps between words stay dark.
+            // Calibration knobs (playback-reference dBFS, measured 12 Nov: speech -22..-34, typing about -42..-57):
+            const float SPK_FLOOR_DB = -38.0f, SPK_RANGE_DB = 12.0f;
+            const uint32_t VOICE_HOLD_MS = 600;
+            static float lv = 0; static uint32_t start = 0, last_voice = 0;
+            if (initial_run) { lv = 0; start = millis(); last_voice = 0; }
+            float v = (id(audio_stack).get_tdm_slot_level_dbfs(1) - SPK_FLOOR_DB) / SPK_RANGE_DB;
+            v = v < 0 ? 0 : (v > 1 ? 1 : v);
+            v = sqrtf(v);
+            lv += (v - lv) * (v > lv ? 0.8f : 0.6f);
+            if (lv > 0.05f) last_voice = millis();
+            const int n = it.size();
+            if (last_voice != 0 && millis() - last_voice < VOICE_HOLD_MS) {
+              for (int i = 0; i < n; i++) it[i] = Color(255 * lv, 0, 140 * lv);
+              return;
+            }
+            // Thinking wave (same look as the Think effect)
+            const float t = (millis() - start) / 1000.0f;
+            auto ease = [](float x) { x = x < 0 ? 0 : (x > 1 ? 1 : x); return x * x * (3 - 2 * x); };
+            const float S = 0.7f, F = 0.2f, ST = S / n, T = S + (n - 2) * ST + F;
+            const int kk = (int) (t / T);
+            const float tau = t - kk * T;
+            const int s0 = ((-kk) % n + n) % n;
+            for (int j = 0; j < n; j++) {
+              float fill = (j == 0 && kk > 0) ? 1.0f : ease((tau - j * ST) / F);
+              float emp = (j == n - 1) ? 1.0f : 1 - ease((tau - S - j * ST) / F);
+              float b2 = std::min(fill, emp);
+              int li = (s0 + j) % n;
+              it[((${led_first} + ${led_dir} * li) % n + n) % n] = Color(0, 90 * b2, 255 * b2);
+            }
+      # P21 (operator): shrug = puck gave up without a chime. Dark -> FF:FF:FF linearly in exactly 1 s,
+      # then dark (the shrug script switches the ring off at 1 s).
+      - addressable_lambda:
+          name: "Shrug"
+          update_interval: 16ms
+          lambda: |-
+            static uint32_t start = 0;
+            if (initial_run) start = millis();
+            const uint32_t e = millis() - start;
+            const uint8_t b = e >= 1000 ? 0 : (uint8_t) (255 * e / 1000);
+            for (int i = 0; i < it.size(); i++) it[i] = Color(b, b, b);
+      # Error: two short red flashes, repeating.
+      - addressable_lambda:
+          name: "Error Flash"
+          update_interval: 30ms
+          lambda: |-
+            static uint32_t start = 0;
+            if (initial_run) start = millis();
+            const uint32_t m = (millis() - start) % 1200;
+            const bool on = m < 150 || (m > 300 && m < 450);
+            for (int i = 0; i < it.size(); i++) it[i] = on ? Color(255, 20, 10) : Color::BLACK;
+      # Muted: steady dim red.
+      - addressable_lambda:
+          name: "Muted"
+          update_interval: 1s
+          lambda: |-
+            for (int i = 0; i < it.size(); i++) it[i] = Color(70, 4, 2);
+      # Calibration: LED 1..6 = red, orange, yellow, green, blue, violet (to map positions).
+      - addressable_lambda:
+          name: "Calibrate"
+          update_interval: 1s
+          lambda: |-
+            const Color c[6] = {Color(255, 0, 0), Color(255, 90, 0), Color(255, 220, 0),
+                                Color(0, 255, 0), Color(0, 60, 255), Color(180, 0, 255)};
+            for (int i = 0; i < it.size() && i < 6; i++) it[i] = c[i];
+
+script:
+  - id: control_leds
+    mode: restart
+    then:
+      - lambda: |-
+          if (id(init_in_progress)) {
+            auto c = id(status_ring).turn_on();
+            c.set_rgb(0.0, 0.0, 1.0); c.set_brightness(0.4);
+            c.set_effect("Pulse Slow"); c.perform();
+            return;
+          }
+          switch (id(voice_assistant_phase)) {
+            case ${phase_listening}: {   // green, circle-fill then alternating halves
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(0.0, 1.0, 0.0); c.set_brightness(0.8);
+              c.set_effect("Listen"); c.perform();
+              break;
+            }
+            case ${phase_thinking}: {    // P27: same effect as replying: blue wave, magenta while the first sentence plays
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(0.6, 0.0, 1.0); c.set_brightness(0.8);
+              c.set_effect("Speak"); c.perform();
+              break;
+            }
+            case ${phase_replying}: {    // magenta = sound, dim blue breath = waiting (P24)
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(0.1, 0.3, 1.0); c.set_brightness(0.8);
+              c.set_effect("Speak"); c.perform();
+              break;
+            }
+            case ${phase_error}: {
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(1.0, 0.0, 0.0); c.set_brightness(0.8);
+              c.set_effect("Error Flash"); c.perform();
+              break;
+            }
+            case ${phase_shrug}: {     // P21: give-up shrug, ramp to white over 1 s then dark
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(1.0, 1.0, 1.0); c.set_brightness(1.0);
+              c.set_effect("Shrug"); c.perform();
+              break;
+            }
+            case ${phase_muted}: {
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(1.0, 0.06, 0.03); c.set_brightness(0.8);
+              c.set_effect("Muted"); c.perform();
+              break;
+            }
+            case ${phase_live}: {        // live mode: purple, never used by house mode (Live effect)
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(0.6, 0.0, 1.0); c.set_brightness(0.8);
+              c.set_effect("Live"); c.perform();
+              break;
+            }
+            case ${phase_not_ready}: {
+              auto c = id(status_ring).turn_on();
+              c.set_rgb(1.0, 0.4, 0.0); c.set_brightness(0.4);
+              c.set_effect("Pulse Slow"); c.perform();
+              break;
+            }
+            default: {
+              auto c = id(status_ring).turn_off();
+              c.perform();
+              break;
+            }
+          }

@@ -1,0 +1,8 @@
+language: en
+intents:
+  VoiceSourceMute:
+    data:
+      - sentences:
+          - "mute this device"
+          - "mute yourself"
+          - "mute this microphone"

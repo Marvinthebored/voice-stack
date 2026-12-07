@@ -1,0 +1,39 @@
+# Adapted from generated conversation sentences; private voice selection removed.
+language: "en"
+intents:
+  PuckThanks:
+    data:
+      - sentences:
+          - "[(ok|okay|alright|right|great|cool|perfect|lovely|nice|oh|um|uh|er|erm|no)] (thanks|thank you|cheers|thanks bye|thank you bye|that's all thanks|that's all thank you|that's it thanks|that's it thank you|thanks that's all|thank you that's all|thanks a lot|thanks very much|thank you very much|thanks so much|thank you so much|many thanks|thanks again|thank you again)"
+  PuckClose:
+    data:
+      - sentences:
+          - "[(ok|okay|alright|right|great|cool|perfect|lovely|nice|oh|um|uh|er|erm|no)] (bye|bye bye|goodbye|good bye|that's all|thats all|that's it|thats it|never mind|nevermind|good night|goodnight|see you|see ya|i'm done|im done|stop|cancel)"
+  PuckDismiss:
+    data:
+      - sentences:
+          - "[(ok|okay|alright|right|great|cool|perfect|lovely|nice|oh|um|uh|er|erm|no)] (no thanks|no thank you|nothing|nothing really|nothing at all|nothing else|nothing thanks|nothing thank you|nothing else thanks|nothing else thank you|i don't need anything|i don't need anything else|i don't need anything now|i don't need anything thanks|i don't need anything else thanks)"
+  HassGetState:
+    data:
+      - sentences:
+          - "is [the] {name} {puck_onoff:state}"
+        response: puck_yesno
+      - sentences:
+          - "are [the] {area} lights {puck_onoff:state}"
+        response: puck_yesno
+        slots:
+          domain: light
+      - sentences:
+          - "is [the] {area} light {puck_onoff:state}"
+        response: puck_yesno
+        slots:
+          domain: light
+lists:
+  puck_onoff:
+    values:
+      - "on"
+      - "off"
+responses:
+  intents:
+    HassGetState:
+      puck_yesno: "{% set s = (query.matched + query.unmatched) | first %}{% set on = s is defined and s.state not in ['off', 'unavailable', 'unknown'] %}{% if s is not defined %}I can't find that.{% else %}{% if on == (slots.state == 'on') %}Yes{% else %}No{% endif %}, it's {{ 'off' if not on else ('on' if s.state == 'on' else 'on, ' ~ s.state) }}.{% endif %}"
